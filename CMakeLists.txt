@@ -97,9 +97,17 @@ target_sources(VOXSHIMMER PRIVATE ${VOX_SOURCES})
 
 # The DSP code tests floats against exact zero on purpose and uses 'default:' in switches
 # over enums; silence just those diagnostics for our own sources.
+set(VOX_OWN_OPTIONS "-Wno-switch-enum;-Wno-float-equal")
+
+# GCC may contract a*b+c into one operation where the others do not. That makes results
+# differ from system to system for no gain here, and GCC 15 turned one loop of the
+# spectral engines into wrong code on that path. Our own sources are compiled without it.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    list(APPEND VOX_OWN_OPTIONS "-ffp-contract=off")
+endif()
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set_source_files_properties(${VOX_SOURCES} PROPERTIES
-        COMPILE_OPTIONS "-Wno-switch-enum;-Wno-float-equal")
+    set_source_files_properties(${VOX_SOURCES} PROPERTIES COMPILE_OPTIONS "${VOX_OWN_OPTIONS}")
 endif()
 
 target_include_directories(VOXSHIMMER PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source")
@@ -140,9 +148,9 @@ if(VOX_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Tests/VoxTests.cpp")
             $<TARGET_PROPERTY:VOXSHIMMER,INCLUDE_DIRECTORIES>
             "${CMAKE_CURRENT_SOURCE_DIR}/Tests")
         target_compile_definitions(${name} PRIVATE $<TARGET_PROPERTY:VOXSHIMMER,COMPILE_DEFINITIONS>)
+        # (the tools compile the engines' headers too: the same options as the plug-in's own files)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            set_source_files_properties("${source}" PROPERTIES
-                COMPILE_OPTIONS "-Wno-switch-enum;-Wno-float-equal")
+            set_source_files_properties("${source}" PROPERTIES COMPILE_OPTIONS "${VOX_OWN_OPTIONS}")
         endif()
     endfunction()
 

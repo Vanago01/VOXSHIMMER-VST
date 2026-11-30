@@ -10,3 +10,4 @@ CMakeUserPresets.json
 *.blend1
 Assets/Blender/out/
 __pycache__/
+.claude/

@@ -274,29 +274,45 @@ inline void moveLobes (const float* in, float* out, const PeakMap& peaks, const 
 
         const float cr = std::cos (rot) * gain, sr = std::sin (rot) * gain;
 
-        for (int k = lo; k <= hi; ++k)
+        // The whole lobe moves by the same distance: so many whole bins, and a fraction that
+        // is shared out between two neighbours.
+        const float whole = std::floor (shift);
+        const int step = (int) whole;
+        const float a = shift - whole;
+
+        // the bins of the lobe that land inside the spectrum
+        const int first = std::max (lo, (int) std::ceil (1.0f - shift));
+        const int last = std::min (hi, (int) std::ceil (limit - shift) - 1);
+
+        // Every destination bin is written exactly once: it takes the larger share of the
+        // source bin above it and the smaller share of the one before. (Written this way on
+        // purpose. The obvious form - each source bin adding to two neighbours, so that
+        // successive steps read and write the same place - is turned into wrong code by
+        // GCC 15's vectoriser.)
+        float beforeR = 0.0f, beforeI = 0.0f;
+
+        for (int k = first; k <= last + 1; ++k)
         {
-            const float pos = (float) k + shift;
+            float yr = 0.0f, yi = 0.0f;
 
-            if (pos < 1.0f || pos >= limit)
-                continue;
+            if (k <= last)
+            {
+                // (bins alternate in sign because the window sits in the middle of the frame:
+                //  taken out here and put back at the destination, so that neighbours can be blended)
+                const float sign = (k & 1) ? -1.0f : 1.0f;
+                const float re = in[2 * k] * sign, im = in[2 * k + 1] * sign;
+                yr = re * cr - im * sr;
+                yi = re * sr + im * cr;
+            }
 
-            // (bins alternate in sign because the window sits in the middle of the frame:
-            //  taken out here and put back at the destination, so that neighbours can be blended)
-            const float sign = (k & 1) ? -1.0f : 1.0f;
-            const float re = in[2 * k] * sign, im = in[2 * k + 1] * sign;
-            const float yr = re * cr - im * sr;
-            const float yi = re * sr + im * cr;
+            const int d = k + step;
+            const float sd = (d & 1) ? -1.0f : 1.0f;
 
-            const int m = (int) pos;
-            const float a = pos - (float) m;
-            const float sm = (m & 1) ? -1.0f : 1.0f;
-            const float w0 = sm * (1.0f - a), w1 = -sm * a;
+            out[2 * d]     += sd * ((1.0f - a) * yr + a * beforeR);
+            out[2 * d + 1] += sd * ((1.0f - a) * yi + a * beforeI);
 
-            out[2 * m]     += w0 * yr;
-            out[2 * m + 1] += w0 * yi;
-            out[2 * m + 2] += w1 * yr;
-            out[2 * m + 3] += w1 * yi;
+            beforeR = yr;
+            beforeI = yi;
         }
     }
 
