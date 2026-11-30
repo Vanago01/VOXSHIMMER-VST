@@ -1223,6 +1223,8 @@ static void testSpeed()
 // =======================================================================================
 int main (int argc, char** argv)
 {
+    vox::PresetManager::factoryOnly = true;     // what is measured must not depend on what this computer's user has saved
+
     juce::ScopedJuceInitialiser_GUI juce;
     juce::String only;
 

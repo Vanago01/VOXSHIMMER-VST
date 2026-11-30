@@ -46,6 +46,11 @@ public:
     bool keepMix() const;
     void setKeepMix (bool);
 
+    /** For the tools that measure and photograph the plug-in: what they find must not depend
+        on what the person at this computer has saved. Set before a processor is made, and
+        the user's own presets, favourites and preferences are neither read nor written. */
+    static inline bool factoryOnly = false;
+
     /** The window size chosen last, for instances that have none of their own yet (0: never chosen). */
     double uiScale() const;
     void setUiScale (double scale);

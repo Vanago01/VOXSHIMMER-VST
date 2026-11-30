@@ -18,7 +18,11 @@ PresetManager::PresetManager (VoxShimmerProcessor& p) : processor (p)
     options.filenameSuffix = ".settings";
     options.osxLibrarySubFolder = "Application Support";
     options.millisecondsBeforeSaving = 800;
-    settings = std::make_unique<juce::PropertiesFile> (options);
+    if (factoryOnly)
+        settings = std::make_unique<juce::PropertiesFile> (juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                                               .getChildFile ("VOXSHIMMER-tools.settings"), options);
+    else
+        settings = std::make_unique<juce::PropertiesFile> (options);
 
     favourites.addTokens (settings->getValue ("favourites"), "|", "");
     favourites.removeEmptyStrings();
@@ -75,7 +79,7 @@ void PresetManager::rescan()
 
     const auto folder = userFolder();
 
-    if (folder.isDirectory())
+    if (! factoryOnly && folder.isDirectory())
     {
         auto files = folder.findChildFiles (juce::File::findFiles, false, juce::String ("*") + kExtension);
         files.sort();
