@@ -1,0 +1,12 @@
+build/
+build-*/
+Builds/
+*.user
+.DS_Store
+.vs/
+.vscode/
+.idea/
+CMakeUserPresets.json
+*.blend1
+Assets/Blender/out/
+__pycache__/

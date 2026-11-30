@@ -1,0 +1,89 @@
+VOXSHIMMER 1.0.0 - installing
+=============================
+
+VOXSHIMMER is an effect plug-in (VST3 on every system, Audio Unit on the Mac) and a
+standalone app. This archive holds the installer for one system; use the section for yours.
+
+
+WINDOWS
+-------
+1. Close your DAW.
+2. Double-click the file that ends in   -Windows-Setup.exe
+3. Windows may show a blue window, "Windows protected your PC". It appears for every
+   program whose maker has not bought a signing certificate. Click   More info   and then
+   Run anyway.
+4. Click through the installer: Next, Install, Finish.
+5. Open your DAW and let it look for new plug-ins.
+
+The installer puts the plug-in in   C:\Program Files\Common Files\VST3\   (the folder every
+DAW looks in) and the standalone app in the Start menu.
+To remove VOXSHIMMER: Settings > Apps > Installed apps > VOXSHIMMER > Uninstall.
+
+
+MAC
+---
+1. Close your DAW.
+2. Double-click the file that ends in   -macOS.pkg
+3. macOS says it could not verify the package: it is not signed by a registered Apple
+   developer. Close that message, open   System Settings > Privacy & Security,   scroll
+   down to the line about VOXSHIMMER and click   Open Anyway.
+   (On macOS 14 and earlier you can instead right-click the package and choose Open.)
+4. Click through the installer. It asks for the password of your Mac.
+5. Open your DAW and let it look for new plug-ins.
+
+The installer puts VOXSHIMMER here, for every user of the Mac:
+    /Library/Audio/Plug-Ins/VST3/VOXSHIMMER.vst3
+    /Library/Audio/Plug-Ins/Components/VOXSHIMMER.component  (Audio Unit: Logic, GarageBand)
+    /Applications/VOXSHIMMER.app
+To remove VOXSHIMMER, delete those three.
+
+
+LINUX
+-----
+Copy   VST3/VOXSHIMMER.vst3   to   ~/.vst3/   and rescan.
+The standalone is   Standalone/VOXSHIMMER
+
+
+UPDATING FROM AN EARLIER VERSION
+--------------------------------
+Close your DAW and run the installer of the new version. It replaces the old one, also a
+copy that was put in place by hand. Projects and presets made with the earlier version
+open as before. The version number is shown in MENU.
+
+
+FL STUDIO
+---------
+1. OPTIONS > Manage plugins > Find installed plugins.
+2. VOXSHIMMER then appears among the effects. Click the star next to it to make it a
+   favourite.
+3. Open the Mixer, pick an insert, click an empty slot and choose VOXSHIMMER.
+
+
+FIRST STEPS
+-----------
+- Click the preset name at the top for the library (more than 100 presets), or step
+  through them with the arrows next to it. In the same bar: A/B to compare, undo, redo
+  and MENU.
+- MIX sets how much of the effect you hear. It is on the left, with INPUT, DRY, WET and
+  OUTPUT.
+- On a send track switch on WET ONLY, on the ROUTING tab.
+- The ten main controls: SHIMMER, SPACE, DECAY, PITCH, DIFFUSION, BLOOM, WIDTH,
+  MODULATION, the FREEZE key and DREAM.
+- FREEZE holds the current tail for as long as it is lit. You can keep singing over it.
+- DREAM is one dial for the whole dream treatment.
+- On the right are the MORPH pad, with its four corners A to D, and the VOCAL TO PAD dial.
+- The large display in the middle has several views to choose from.
+- The ten tabs at the bottom each open a panel with the details: 01 SHIMMER, 02 SPECTRAL,
+  03 CLOUD, 04 REVERSE, 05 GRANULAR, 06 MOD, 07 SPACE, 08 TONE, EVOLVE and ROUTING.
+- Hover over any control for a description of what it does.
+- Double-click a dial to reset it, hold Shift while dragging for fine steps, and
+  right-click it for MIDI learn or to type a value.
+- Too small or too large? Drag the bottom-right corner of the window, or choose
+  MENU > Window size.
+
+
+LICENCE AND SOURCE CODE
+-----------------------
+VOXSHIMMER is free software under the GNU Affero General Public License, version 3: see the
+file LICENSE. Using it costs nothing and places no conditions on the music you make with it.
+The source code is at   https://github.com/Vanago01/VOXSHIMMER-VST

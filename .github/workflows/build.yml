@@ -1,0 +1,365 @@
+name: Build VOXSHIMMER
+
+# Builds and tests the plug-in on Windows, macOS and Linux and makes the installers.
+#
+# Where the builds go:
+#   - Every successful build of the main branch is kept as a DRAFT release called
+#     "VOXSHIMMER - latest build". A draft is only visible to people who can write to this
+#     repository: open the Releases page while signed in. The installers are not public
+#     here - they are handed out on the VBEATS website.
+#   - If GitHub has no machine free for one system (it happens with the Macs), the build is
+#     kept without that system and says so in its title. "Re-run failed jobs" on the run's
+#     page adds it later.
+#   - To only test (for instance on the other kind of Mac): start this workflow by hand
+#     with "keep" set to false. Nothing is stored and the draft stays as it is.
+#   - To mark a version: start this workflow by hand (Actions > Build VOXSHIMMER > Run
+#     workflow) and type the version number, or push a tag such as v1.0.0. That publishes a
+#     release "VOXSHIMMER 1.0.0" which marks the source code of that version (no installers
+#     attached).
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+    # README.md is not part of any package: a change to it alone needs no new build.
+    paths-ignore: ['README.md']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Mark this build as a numbered version, e.g. 1.0.0 (leave empty for none)"
+        required: false
+        default: ""
+      mac_runner:
+        description: "Mac build machine: macos-latest (Apple Silicon), or macos-15-intel when those are busy"
+        required: false
+        default: "macos-latest"
+      keep:
+        description: "Keep this build as the draft release? Type false to only build and test"
+        required: false
+        default: "true"
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (VST3 + Standalone, installer)
+            os: windows-latest
+            system: Windows
+          # GitHub's Apple Silicon machines are sometimes all taken, and a job that finds none
+          # within a quarter of an hour is cancelled. A run started by hand can name an Intel
+          # machine instead; the build is universal either way.
+          - name: macOS universal (VST3 + AU + Standalone, installer)
+            os: ${{ github.event.inputs.mac_runner || 'macos-latest' }}
+            system: macOS
+          - name: Linux (VST3 + Standalone)
+            os: ubuntu-latest
+            system: Linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version number
+        shell: bash
+        run: |
+          version=$(sed -n 's/^project(VOXSHIMMER VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          test -n "$version" || { echo "::error::no version found in CMakeLists.txt"; exit 1; }
+          echo "VOX_VERSION=$version" >> "$GITHUB_ENV"
+          echo "VOXSHIMMER $version"
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build \
+            libasound2-dev libx11-dev libxext-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxrender-dev libxcomposite-dev libxi-dev libfreetype-dev libfontconfig1-dev \
+            libgl1-mesa-dev libegl-dev xvfb
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVOX_BUILD_HOST_CHECK=ON
+
+      # The number of jobs is named on purpose: left out, make starts every compile at
+      # once, and that exhausts the memory of a small build machine.
+      - name: Build
+        shell: bash
+        run: |
+          jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+          echo "building with $jobs jobs"
+          # make is told to keep going after an error, so that one run shows every error
+          # there is and not just the first.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake --build build --config Release --parallel "$jobs"
+          else
+            cmake --build build --config Release --parallel "$jobs" -- -k
+          fi
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure -R VOX_Tests
+
+      # ------------------------------------------------------------------ packages
+      # One archive per system: the installer (Windows, macOS) or the plug-in itself
+      # (Linux), with INSTALL.txt and the licence next to it.
+
+      - name: Make the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Host }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup (ISCC.exe) was not found" }
+
+          $name  = "VOXSHIMMER-$env:VOX_VERSION-Windows"
+          $stage = Join-Path $PWD "dist\$name"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          & $iscc "/DAppVersion=$env:VOX_VERSION" "/DArtefacts=$PWD\build\VOXSHIMMER_artefacts\Release" "/DOutputDir=$stage" "Installer\windows\VOXSHIMMER.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+          Copy-Item INSTALL.txt, LICENSE $stage
+          Push-Location dist
+          7z a -tzip "$name.zip" $name | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          Get-ChildItem dist -Recurse -File | ForEach-Object { "{0,12:N0}  {1}" -f $_.Length, $_.FullName }
+
+      - name: Make the installer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          name="VOXSHIMMER-$VOX_VERSION-macOS"
+          mkdir -p "dist/$name"
+          bash Installer/macos/build-pkg.sh build/VOXSHIMMER_artefacts/Release "$VOX_VERSION" "dist/$name/$name.pkg"
+          cp INSTALL.txt LICENSE "dist/$name/"
+          (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
+          ls -l dist "dist/$name"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name="VOXSHIMMER-$VOX_VERSION-Linux"
+          mkdir -p "dist/$name"
+          cp -R build/VOXSHIMMER_artefacts/Release/VST3 build/VOXSHIMMER_artefacts/Release/Standalone "dist/$name/"
+          cp INSTALL.txt LICENSE "dist/$name/"
+          (cd dist && zip -qry "$name.zip" "$name")
+          ls -l dist
+
+      # Kept for a few days only, as a way to get at the build of a branch. The builds of
+      # main are moved to a draft release by the job below and removed from here.
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: VOXSHIMMER-${{ matrix.system }}
+          path: dist/VOXSHIMMER-${{ env.VOX_VERSION }}-${{ matrix.system }}.zip
+          if-no-files-found: error
+          retention-days: 3
+
+      # ------------------------------------------------------------------ checks
+      # Loads the VST3 that was just built the way a DAW does: scan it, process audio at
+      # several sample rates, save and restore its state, open the editor while audio runs.
+      # After the upload, so that a build is still there to look at if this fails.
+      - name: Load the plug-in in a host
+        run: ctest --test-dir build -C Release --output-on-failure -R VOX_HostCheck
+
+      # The installer, used the way a person uses it: over a copy that was put in place by
+      # hand, then the installed plug-in loaded in a host, then uninstalled again.
+      - name: Install, load and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup  = "dist\VOXSHIMMER-$env:VOX_VERSION-Windows\VOXSHIMMER-$env:VOX_VERSION-Windows-Setup.exe"
+          $plugin = Join-Path $env:CommonProgramFiles "VST3\VOXSHIMMER.vst3"
+          $app    = Join-Path $env:ProgramFiles "VOXSHIMMER"
+
+          # stands in for an earlier copy made by hand, with a file the new version does not have
+          New-Item -ItemType Directory -Force "$plugin\Contents\old" | Out-Null
+          Set-Content "$plugin\Contents\old\leftover.txt" "from an earlier manual install"
+
+          $run = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LOG=$PWD\dist\install.log"
+          if ($run.ExitCode -ne 0) { Get-Content dist\install.log -Tail 60; throw "the installer returned $($run.ExitCode)" }
+
+          if (-not (Test-Path "$plugin\Contents\x86_64-win\VOXSHIMMER.vst3")) { Get-Content dist\install.log -Tail 60; throw "the plug-in was not installed to $plugin" }
+          if (Test-Path "$plugin\Contents\old") { throw "files of an earlier manual install were left behind" }
+          if (-not (Test-Path "$app\VOXSHIMMER.exe")) { throw "the standalone app was not installed to $app" }
+          Get-ChildItem $plugin -Recurse -File | ForEach-Object { "{0,12:N0}  {1}" -f $_.Length, $_.FullName }
+
+          # the installed plug-in, loaded the way a DAW loads it
+          & "build\VOX_HostCheck_artefacts\Release\VOX_HostCheck.exe" $plugin
+          if ($LASTEXITCODE -ne 0) { throw "the installed plug-in failed the host check" }
+
+          $uninstaller = Get-ChildItem "$app\unins*.exe" | Select-Object -First 1
+          if (-not $uninstaller) { throw "no uninstaller was installed" }
+          Start-Process -FilePath $uninstaller.FullName -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          # the uninstaller hands over to a copy of itself in the temp folder: give it a moment
+          for ($i = 0; $i -lt 60 -and ((Test-Path $plugin) -or (Test-Path "$app\VOXSHIMMER.exe")); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path $plugin) { throw "the uninstaller left the plug-in behind" }
+          if (Test-Path "$app\VOXSHIMMER.exe") { throw "the uninstaller left the standalone app behind" }
+          Write-Host "installed, loaded in a host and uninstalled"
+
+      - name: Install and load (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pkg="dist/VOXSHIMMER-$VOX_VERSION-macOS/VOXSHIMMER-$VOX_VERSION-macOS.pkg"
+          # -dumplog: the Installer's own account of what it did, for the log of this step
+          sudo installer -dumplog -pkg "$pkg" -target /
+          pkgutil --pkg-info com.vbeats.voxshimmer.pkg || true
+
+          # The build folder holds bundles with the same identifiers: this also shows that
+          # the package installs to its own paths and does not "relocate" to those.
+          for bundle in "/Library/Audio/Plug-Ins/VST3/VOXSHIMMER.vst3" \
+                        "/Library/Audio/Plug-Ins/Components/VOXSHIMMER.component" \
+                        "/Applications/VOXSHIMMER.app"; do
+            test -d "$bundle" || { echo "::error::not installed: $bundle"; exit 1; }
+            codesign --verify --strict "$bundle"
+            echo "installed, signature intact: $bundle ($(lipo -archs "$bundle/Contents/MacOS/VOXSHIMMER"))"
+          done
+
+          # the installed plug-in, loaded the way a DAW loads it
+          build/VOX_HostCheck_artefacts/Release/VOX_HostCheck "/Library/Audio/Plug-Ins/VST3/VOXSHIMMER.vst3"
+
+          # Apple's validation of the installed Audio Unit. Reported, not required: on a build
+          # machine nobody is logged in, and a new Audio Unit is not always registered there.
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          if auval -v aufx Vxsh Vbts > dist/auval.log 2>&1; then
+            echo "auval: the Audio Unit passed validation"
+            grep -E "AU VALIDATION SUCCEEDED|PASS" dist/auval.log | tail -3
+          else
+            tail -40 dist/auval.log
+            echo "::warning::auval did not pass on this machine (see the log of this step)"
+          fi
+
+  # Keeps what was built. It also runs when a system's job was cancelled before it started
+  # (GitHub had no machine free for it): the other systems' installers are kept, and the
+  # missing one is added by "Re-run failed jobs" on the run's page, which takes the others
+  # from the draft that is already there. It does not run when a job actually failed, or
+  # when the whole run was cancelled.
+  release:
+    name: Keep the build
+    if: ${{ always() && !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+
+    steps:
+      - name: Check that nothing failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50" \
+            --jq '.jobs[] | select(.name != "Keep the build") | "\(.conclusion // .status)  \(.name)"'
+          failed=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=50" \
+            --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join("; ")')
+          if [ -n "$failed" ]; then
+            echo "::error::This build is not kept, because a job failed: $failed"
+            exit 1
+          fi
+
+      # (May find nothing: after a re-run in which the missing system had no machine again.)
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Skipped when the workflow was started by hand with "keep" set to false: such a
+      # build is only a test, and the draft that is there stays as it is.
+      - name: Keep the installers as a draft release
+        id: keep
+        if: ${{ github.event.inputs.keep != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p dist
+
+          # A re-run of a job that had no machine the first time builds only that system.
+          # The others are already in the draft that was made from this same commit: take
+          # them from there, so the new draft is complete.
+          previous=$(gh api "repos/$REPO/releases?per_page=100" \
+            --jq "[.[] | select(.draft and .tag_name == \"latest\" and .target_commitish == \"$GITHUB_SHA\")][0].id // empty")
+          if [ -n "$previous" ]; then
+            gh api "repos/$REPO/releases/$previous/assets" --jq '.[] | "\(.id) \(.name)"' | while read -r id name; do
+              if [[ "$name" =~ ^VOXSHIMMER-[0-9.]+-(Windows|macOS|Linux)\.zip$ ]] && [ ! -f "dist/$name" ]; then
+                gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$id" > "dist/$name"
+                echo "taken from the draft of this commit: $name"
+              fi
+            done
+          fi
+
+          ls -l dist
+          version=$(ls dist | sed -n 's/^VOXSHIMMER-\([0-9][0-9.]*\)-[A-Za-z]*\.zip$/\1/p' | head -n 1)
+          test -n "$version" || { echo "::error::no archive was built"; exit 1; }
+
+          missing=""
+          for system in Windows macOS Linux; do
+            test -f "dist/VOXSHIMMER-$version-$system.zip" || missing="${missing:+$missing and }$system"
+          done
+
+          title="VOXSHIMMER $version - latest build (draft, not public)"
+          notes="The newest successful build of the main branch (commit ${GITHUB_SHA::7}). This is a draft: only people who can write to this repository see it. Each archive holds the installer for one system and INSTALL.txt. Official downloads are handed out on the VBEATS website."
+          if [ -n "$missing" ]; then
+            title="VOXSHIMMER $version - latest build, without $missing (draft, not public)"
+            notes="$notes
+
+          **$missing is missing from this build:** GitHub had no build machine free for it. Open the run (Actions > the newest \"Build VOXSHIMMER\" run) and choose \"Re-run failed jobs\" to add it."
+            echo "::warning::No build for $missing: GitHub had no machine free. Use \"Re-run failed jobs\" on this run to add it."
+          fi
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+          # A draft release is visible only to people who can write to the repository.
+          # The previous one is replaced: earlier drafts first (a draft has no tag, so they
+          # are found by name), then the published "latest" release of older builds, with
+          # the tag it left behind.
+          gh api "repos/$REPO/releases?per_page=100" --jq '.[] | select(.draft and .tag_name == "latest") | .id' | while read -r id; do
+            gh api -X DELETE "repos/$REPO/releases/$id" > /dev/null && echo "removed the previous draft ($id)"
+          done
+          gh release delete latest --repo "$REPO" --yes --cleanup-tag 2> /dev/null || true
+          gh release create latest dist/*.zip --repo "$REPO" --target "$GITHUB_SHA" --draft --title "$title" --notes "$notes"
+
+      - name: Mark a numbered version
+        if: github.event.inputs.version != '' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          notes="The source code of this version of VOXSHIMMER. The installers are handed out on the VBEATS website; to build it yourself, see README.md."
+
+          if [ -n "$VERSION" ]; then
+            gh release view "v${VERSION#v}" --repo "$REPO" > /dev/null 2>&1 && { echo "v${VERSION#v} is already marked"; exit 0; }
+            gh release create "v${VERSION#v}" --repo "$REPO" --target "$GITHUB_SHA" \
+              --title "VOXSHIMMER ${VERSION#v}" --notes "$notes"
+          else
+            gh release view "$GITHUB_REF_NAME" --repo "$REPO" > /dev/null 2>&1 && { echo "$GITHUB_REF_NAME is already marked"; exit 0; }
+            gh release create "$GITHUB_REF_NAME" --repo "$REPO" --verify-tag \
+              --title "VOXSHIMMER ${GITHUB_REF_NAME#v}" --notes "$notes"
+          fi
+
+      # On a public repository every signed-in GitHub user can download what is listed
+      # under "Artifacts" on a run's page. The installers now live in the draft release, so
+      # remove them from there - this run's and any left by earlier runs. Also when a job
+      # failed and the build is not kept: its other systems' installers would stay there.
+      - name: Remove the build artifacts
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/artifacts?per_page=100" --paginate --jq '.artifacts[].id' | while read -r id; do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" > /dev/null && echo "removed artifact $id" || echo "could not remove artifact $id"
+          done
