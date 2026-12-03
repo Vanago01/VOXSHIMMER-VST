@@ -107,12 +107,20 @@ jobs:
             cmake --build build --config Release --parallel "$jobs" -- -k
           fi
 
-      # (the update check also asks the real website here, as it does on a producer's computer:
-      #  reported in the log, not required to pass - an outage of the website fails no build)
       - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure -R VOX_Tests
+
+      # The update check once more, now also asking the real website, as the plug-in does on
+      # a producer's computer. Its account is in the log of this step ("[live]"). Reported,
+      # not required: the website being down for a moment fails no build.
+      - name: Update check (asks the website)
+        if: runner.os != 'Linux'
+        shell: bash
         env:
           VOX_LIVE_UPDATE_CHECK: "1"
-        run: ctest --test-dir build -C Release --output-on-failure -R VOX_Tests
+        run: |
+          tool=$(find build -maxdepth 3 -type f \( -name VOX_Tests -o -name VOX_Tests.exe \) | head -1)
+          "$tool" --only updates || echo "::warning::the update tests reported a failure (see above)"
 
       # ------------------------------------------------------------------ packages
       # One archive per system: the installer (Windows, macOS) or the plug-in itself
