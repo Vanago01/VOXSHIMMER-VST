@@ -4,16 +4,21 @@
 //   VOX_Tests                 everything
 //   VOX_Tests --quick         without the long stability runs
 //   VOX_Tests --only presets  one group (table, smoke, dry, reverb, shimmer, cloud, spectral,
-//                             freeze, generators, presets, state, fuzz, bypass, speed)
+//                             freeze, generators, presets, state, fuzz, bypass, speed, updates)
 //   VOX_Tests --render <dir>  also writes WAV files to listen to
+//
+// The updates group asks a small web server of its own, on this computer. With
+// VOX_LIVE_UPDATE_CHECK=1 in the environment it also asks the real website (Windows and macOS).
 
 #include "TestSupport.h"
 #include "Presets/FactoryPresets.h"
+#include "Update/UpdateCheck.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <vector>
 
@@ -1220,10 +1225,370 @@ static void testSpeed()
     check (allFinite (out) && seconds < (sharedMachine ? 10.0 : 6.0), "every engine at once: " + juce::String (100.0 * seconds / 10.0, 1) + " % of one core");
 }
 
+
+// =======================================================================================
+//  updates: asking the website for the newest version, and what the window then shows
+// =======================================================================================
+namespace
+{
+    /** A web server on this computer for the update tests. Answers every request with what it
+        was told to, or holds it without an answer. */
+    class TinyServer : private juce::Thread
+    {
+    public:
+        TinyServer() : juce::Thread ("update test server")
+        {
+            listening = listener.createListener (0, "127.0.0.1");
+            startThread();
+        }
+
+        ~TinyServer() override
+        {
+            signalThreadShouldExit();
+            listener.close();
+            release.signal();
+            stopThread (5000);
+        }
+
+        bool ok() const                     { return listening && listener.getBoundPort() > 0; }
+        juce::String address() const        { return "http://127.0.0.1:" + juce::String (listener.getBoundPort()) + "/api/plugins/voxshimmer/latest"; }
+
+        void answer (int status, const juce::String& body)
+        {
+            const juce::ScopedLock sl (lock);
+            code = status;
+            text = body;
+            hold = false;
+        }
+
+        /** Requests from now on get no answer, until the server is told what to answer. */
+        void holdRequests()                 { const juce::ScopedLock sl (lock); hold = true; }
+        void letGo()                        { release.signal(); }
+
+        int requests() const                { const juce::ScopedLock sl (lock); return count; }
+        juce::String lastRequest() const    { const juce::ScopedLock sl (lock); return request; }
+
+    private:
+        void run() override
+        {
+            while (! threadShouldExit())
+            {
+                std::unique_ptr<juce::StreamingSocket> client (listener.waitForNextConnection());
+
+                if (client == nullptr || threadShouldExit())
+                    return;
+
+                juce::String head;
+                char buffer[1024];
+
+                while (! head.contains ("\r\n\r\n") && client->waitUntilReady (true, 3000) == 1)
+                {
+                    const int n = client->read (buffer, (int) sizeof (buffer), false);
+
+                    if (n <= 0)
+                        break;
+
+                    head += juce::String::fromUTF8 (buffer, n);
+                }
+
+                int status = 200;
+                juce::String body;
+                bool holding = false;
+
+                {
+                    const juce::ScopedLock sl (lock);
+                    ++count;
+                    request = head;
+                    status = code;
+                    body = text;
+                    holding = hold;
+                }
+
+                if (holding)
+                {
+                    release.wait (30000);
+                    continue;
+                }
+
+                const juce::String response = "HTTP/1.1 " + juce::String (status) + (status == 200 ? " OK" : " Error")
+                                            + "\r\nContent-Type: application/json\r\nContent-Length: " + juce::String ((int) body.getNumBytesAsUTF8())
+                                            + "\r\nConnection: close\r\n\r\n" + body;
+                client->write (response.toRawUTF8(), (int) response.getNumBytesAsUTF8());
+                client->close();
+            }
+        }
+
+        juce::StreamingSocket listener;
+        bool listening = false;
+        juce::WaitableEvent release;
+        juce::CriticalSection lock;
+        int count = 0, code = 200;
+        juce::String text, request;
+        bool hold = false;
+    };
+
+    void setEnvironment (const char* name, const char* value)
+    {
+       #if JUCE_WINDOWS
+        _putenv_s (name, value != nullptr ? value : "");
+       #else
+        if (value != nullptr) setenv (name, value, 1);
+        else                  unsetenv (name);
+       #endif
+    }
+
+    const char* const kAnswer = R"({"plugin":"voxshimmer","name":"VOXSHIMMER","version":"1.2.0",)"
+                                R"("versions":{"windows":"1.1.0","macos":"1.2.0"},"page":"https://example.com/plugins/voxshimmer"})";
+}
+
+static void testUpdates()
+{
+    using namespace vox::update;
+    group ("updates: versions");
+
+    for (const char* v : { "1", "1.2", "1.2.0", "10.20.30.40", "9999.0" })
+        check (isVersion (v), juce::String ("a version: ") + v);
+
+    for (const char* v : { "", ".", "1.", ".1", "1..2", "1.2.3.4.5", "12345", "1.2a", "v1.2", " 1.2", "1,2", "-1", "1.2.0\"><b>" })
+        check (! isVersion (v), juce::String ("not a version: \"") + v + "\"");
+
+    check (compareVersions ("1.10.0", "1.9.0") > 0, "1.10.0 is newer than 1.9.0 (numbers, not letters)");
+    check (compareVersions ("1.2", "1.2.0") == 0, "1.2 and 1.2.0 are the same");
+    check (compareVersions ("2.0", "1.99.99") > 0, "2.0 is newer than 1.99.99");
+    check (compareVersions ("1.0.1", "1.0") > 0 && compareVersions ("1.0", "1.0.1") < 0, "1.0.1 is newer than 1.0");
+    check (compareVersions ("0.9", "1") < 0, "0.9 is older than 1");
+
+    group ("updates: the website's answer");
+    {
+        const auto windows = readReply (kAnswer, "windows"), mac = readReply (kAnswer, "macos"), none = readReply (kAnswer, "");
+        check (windows.valid && windows.newest == "1.1.0", "Windows reads the Windows version: " + windows.newest);
+        check (mac.valid && mac.newest == "1.2.0", "a Mac reads the Mac version: " + mac.newest);
+        check (none.valid && none.newest.isEmpty(), "a system without installers reads nothing");
+
+        const auto onlyMac = readReply (R"({"plugin":"voxshimmer","version":"1.2.0","versions":{"macos":"1.2.0"}})", "windows");
+        check (onlyMac.valid && onlyMac.newest.isEmpty(), "an update only for Macs is not announced on Windows");
+        check (readReply (R"({"plugin":"voxshimmer","version":null,"versions":{}})", "windows").valid, "no installers yet: an answer, with nothing new");
+        check (! readReply (R"({"plugin":"dlay","versions":{"windows":"9.0.0"}})", "windows").valid, "an answer about another plug-in is not taken");
+        check (! readReply ("<html><body>Sign in to the hotel's wifi</body></html>", "windows").valid, "a web page is not an answer");
+        check (! readReply ("", "windows").valid && ! readReply ("[1,2]", "windows").valid && ! readReply ("{", "windows").valid, "nothing, a list or a broken text is not an answer");
+        check (readReply (R"({"plugin":"voxshimmer","versions":{"windows":1.1}})", "windows").newest.isEmpty(), "a version that is not text is ignored");
+        check (readReply (R"({"plugin":"voxshimmer","versions":{"windows":"1.1.0\"><script>"}})", "windows").newest.isEmpty(), "a version with anything else in it is ignored");
+    }
+
+    {
+        const auto page = updatePage ("1.2.0").toString (true);
+        check (page == juce::String (VOX_SITE_URL) + "/plugins/voxshimmer?update=1.2.0#download", "Update opens " + page);
+        check (latestAddress() == juce::String (VOX_SITE_URL) + "/api/plugins/voxshimmer/latest", "the plug-in asks " + latestAddress());
+    }
+
+    group ("updates: when to ask, when to tell");
+    {
+        const juce::int64 now = juce::Time::currentTimeMillis(), hour = 60 * 60 * 1000;
+        Memory m;
+        check (shouldAsk (m, now), "never asked: ask");
+        m.checkedAt = now - hour;
+        check (! shouldAsk (m, now), "asked an hour ago: not again");
+        m.checkedAt = now - 6 * hour;
+        check (shouldAsk (m, now), "asked six hours ago: again");
+        m.checkedAt = now + 2 * hour;
+        check (shouldAsk (m, now), "an answer from the future (the clock was set back): ask again");
+
+        m.newest = "1.1.0";
+        check (toAnnounce (m, "1.0.0", now) == "1.1.0", "1.1.0 is out and 1.0.0 runs: tell");
+        check (toAnnounce (m, "1.1.0", now).isEmpty(), "the newest runs: nothing to tell");
+        check (toAnnounce (m, "1.2.0", now).isEmpty(), "a newer one than the website's runs: nothing to tell");
+        m.remindAfter = now + 23 * hour;
+        check (toAnnounce (m, "1.0.0", now).isEmpty(), "Later an hour ago: quiet");
+        check (toAnnounce (m, "1.0.0", now + 24 * hour) == "1.1.0", "Later a day ago: tell again");
+        m.remindAfter = now + 30 * 24 * hour;
+        check (toAnnounce (m, "1.0.0", now) == "1.1.0", "Later from a clock that was set back is not quiet forever");
+        m.remindAfter = 0;
+        m.newest = "nonsense";
+        check (toAnnounce (m, "1.0.0", now).isEmpty(), "a remembered answer that is not a version: nothing to tell");
+    }
+
+    group ("updates: asking a web server");
+
+    TinyServer server;
+    check (server.ok(), "a web server of the test's own: " + server.address());
+
+    if (! server.ok())
+        return;
+
+    const auto memoryFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("VOXSHIMMER-update-test.settings");
+    memoryFile.deleteFile();
+
+    Checker::offline = false;
+    Checker::addressForTests = server.address();
+    Checker::memoryFileForTests = memoryFile;
+    Checker::runningForTests = "1.0.0";
+    Checker::systemForTests = "windows";
+    Checker::forgetThisSession();
+    setEnvironment ("VOXSHIMMER_NO_UPDATE_CHECK", nullptr);
+    server.answer (200, kAnswer);
+
+    {
+        Checker c;
+        int heard = 0;
+        struct Ear : juce::ChangeListener { int& n; explicit Ear (int& x) : n (x) {} void changeListenerCallback (juce::ChangeBroadcaster*) override { ++n; } } ear (heard);
+        c.addChangeListener (&ear);
+
+        c.windowOpened();
+        check (c.asking(), "a window opens: the plug-in asks");
+        check (c.waitForAnswer (15000), "the answer comes");
+        check (c.announce() == "1.1.0", "the window is told about 1.1.0: \"" + c.announce() + "\"");
+        check (heard >= 1, "the windows hear of it");
+        check (c.memory().checkedAt > 0 && c.memory().newest == "1.1.0", "the answer is remembered");
+        check (memoryFile.existsAsFile(), "in a settings file of its own: " + memoryFile.getFileName());
+
+        const auto req = server.lastRequest();
+        check (req.startsWith ("GET /api/plugins/voxshimmer/latest "), "it asks for the newest version: " + req.upToFirstOccurrenceOf ("\r\n", false, false));
+        check (req.contains ("User-Agent: VOXSHIMMER\r\n") && ! req.contains ("JUCE"), "and names itself VOXSHIMMER, nothing more");
+        check (! req.containsIgnoreCase ("cookie") && ! req.containsIgnoreCase ("authorization"), "with no cookies and no sign-in");
+
+        c.windowOpened();
+        check (! c.asking() && server.requests() == 1, "another window within six hours: not asked again");
+
+        c.later();
+        check (c.announce().isEmpty(), "Later: the notice goes");
+        c.removeChangeListener (&ear);
+    }
+
+    {
+        Checker c;
+        c.windowOpened();
+        check (! c.asking() && server.requests() == 1, "the next session remembers the answer: not asked again");
+        check (c.announce().isEmpty(), "and remembers Later");
+
+        // a day later
+        juce::PropertiesFile file (memoryFile, {});
+        file.setValue ("remindAfter", juce::String (juce::Time::currentTimeMillis() - 1000));
+        file.saveIfNeeded();
+        c.windowOpened();
+        check (c.announce() == "1.1.0", "a day after Later: the notice comes back");
+
+        c.updateChosen();
+        check (c.announce().isEmpty(), "Update: the notice goes for the rest of the session");
+    }
+
+    {
+        Checker c;
+        c.windowOpened();
+        check (c.announce().isEmpty(), "Update holds while the plug-in stays loaded (a window closed and opened again)");
+        Checker::forgetThisSession();
+        check (c.announce() == "1.1.0", "the DAW started again without updating: the notice comes back");
+
+        Checker::runningForTests = "1.1.0";
+        check (c.announce().isEmpty(), "after updating to 1.1.0: no notice");
+        Checker::runningForTests = "1.0.0";
+    }
+
+    // answers that are not answers
+    for (const auto& [status, body, what] : { std::tuple<int, juce::String, juce::String> { 200, "<html>Sign in to the wifi</html>", "a web page" },
+                                              { 500, "{\"error\":\"oops\"}", "an error" },
+                                              { 404, "{\"error\":\"Not found\"}", "not found" } })
+    {
+        memoryFile.deleteFile();
+        Checker::forgetThisSession();
+        server.answer (status, body);
+        const int before = server.requests();
+
+        Checker c;
+        c.windowOpened();
+        c.waitForAnswer (15000);
+        check (server.requests() == before + 1 && c.memory().checkedAt == 0 && c.announce().isEmpty(),
+               what + ": nothing remembered, nothing shown");
+
+        c.windowOpened();
+        check (! c.asking() && server.requests() == before + 1, what + ": not asked again with every window that opens");
+    }
+
+    {
+        memoryFile.deleteFile();
+        Checker::forgetThisSession();
+        server.answer (200, kAnswer);
+        const int before = server.requests();
+
+        Checker::offline = true;
+        { Checker c; c.windowOpened(); check (! c.asking(), "offline (the tools): never asks"); }
+        Checker::offline = false;
+
+        setEnvironment ("VOXSHIMMER_NO_UPDATE_CHECK", "1");
+        { Checker c; c.windowOpened(); check (! c.asking(), "VOXSHIMMER_NO_UPDATE_CHECK set: never asks"); }
+        setEnvironment ("VOXSHIMMER_NO_UPDATE_CHECK", nullptr);
+
+        if (thisSystem().isEmpty())
+        {
+            Checker::systemForTests = {};
+            { Checker c; c.windowOpened(); check (! c.asking(), "a system the website has no installers for: never asks"); }
+            Checker::systemForTests = "windows";
+        }
+
+        check (server.requests() == before, "no question reached the server");
+    }
+
+    {
+        // the website does not answer, and the last window is closed meanwhile
+        memoryFile.deleteFile();
+        Checker::forgetThisSession();
+        server.holdRequests();
+        const int before = server.requests();
+
+        auto c = std::make_unique<Checker>();
+        c->windowOpened();
+
+        for (int i = 0; i < 100 && server.requests() == before; ++i)
+            juce::Thread::sleep (20);
+
+        check (c->asking() && server.requests() == before + 1, "a question the server holds");
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        c.reset();
+        const auto took = juce::Time::getMillisecondCounterHiRes() - t0;
+        check (took < 1500.0, "closing the last window calls the question off at once (" + juce::String (juce::roundToInt (took)) + " ms)");
+
+        server.answer (200, kAnswer);
+        server.letGo();
+    }
+
+    if (juce::SystemStats::getEnvironmentVariable ("VOX_LIVE_UPDATE_CHECK", {}).isNotEmpty() && thisSystem().isNotEmpty())
+    {
+        // Reported, not counted: the website being down for a moment must not fail a build.
+        group ("updates: asking the real website (reported, not counted)");
+        memoryFile.deleteFile();
+        Checker::forgetThisSession();
+        Checker::addressForTests = {};
+        Checker::systemForTests = {};
+        Checker::runningForTests = {};
+
+        Checker c;
+        c.windowOpened();
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const bool answered = c.waitForAnswer (30000) && c.memory().checkedAt > 0;
+        const auto took = juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0);
+
+        if (answered)
+            std::printf ("  [live] %s answered in %d ms: the newest for %s is %s; this is %s, so the notice %s\n",
+                         latestAddress().toRawUTF8(), took, thisSystem().toRawUTF8(),
+                         c.memory().newest.isNotEmpty() ? c.memory().newest.toRawUTF8() : "(none yet)",
+                         Checker::running().toRawUTF8(), c.announce().isNotEmpty() ? "would show" : "stays away");
+        else
+            std::printf ("  [warn] %s gave no answer within %d ms\n", latestAddress().toRawUTF8(), took);
+    }
+
+    Checker::addressForTests = {};
+    Checker::memoryFileForTests = juce::File();
+    Checker::runningForTests = {};
+    Checker::systemForTests = {};
+    Checker::offline = true;
+    Checker::forgetThisSession();
+    memoryFile.deleteFile();
+}
+
 // =======================================================================================
 int main (int argc, char** argv)
 {
     vox::PresetManager::factoryOnly = true;     // what is measured must not depend on what this computer's user has saved
+    vox::update::Checker::offline = true;       // nor ask the website (except in the updates group, which asks its own server)
 
     juce::ScopedJuceInitialiser_GUI juce;
     juce::String only;
@@ -1245,7 +1610,8 @@ int main (int argc, char** argv)
     const Group groups[] { { "table", testTable }, { "smoke", testSmoke }, { "dry", testDryPath }, { "reverb", testReverb }, { "levels", testLevels },
                            { "shimmer", testShimmer }, { "cloud", testCloud }, { "spectral", testSpectral },
                            { "freeze", testFreeze }, { "generators", testGenerators }, { "presets", testPresets },
-                           { "state", testState }, { "fuzz", testFuzz }, { "bypass", testBypass }, { "clicks", testClicks }, { "jumps", testJumps }, { "speed", testSpeed } };
+                           { "state", testState }, { "fuzz", testFuzz }, { "bypass", testBypass }, { "clicks", testClicks }, { "jumps", testJumps }, { "speed", testSpeed },
+                           { "updates", testUpdates } };
 
     for (const auto& g : groups)
         if (only.isEmpty() || only == g.name)

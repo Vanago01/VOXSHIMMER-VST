@@ -21,6 +21,34 @@ Installers for Windows and macOS are free for members of VBEATS and are handed o
 VBEATS website, next to DLAY's. On Linux, or if you would rather build it yourself, the
 source in this repository builds in a few minutes: see [Building](#building).
 
+## Updates
+
+When a window of the plug-in opens, it asks the VBEATS website which version is the newest
+(`<site>/api/plugins/voxshimmer/latest`, at most every six hours; the answer is remembered in
+`VBEATS/VOXSHIMMER-updates.settings`, next to the plug-in's other settings). If the website
+has a newer one for this system, a notice comes down over the display:
+
+![The notice of a newer version](docs/voxshimmer-update.png)
+
+**LATER** puts it off for a day. **UPDATE** opens the plug-in's page on the website at the
+download, with the steps (download, close the DAW, run the installer; presets and projects
+stay as they are), and the notice stays away for the rest of the session. The question
+carries nothing about the person asking: no account, no computer, no music. Without internet
+the plug-in simply says nothing, and Linux builds do not ask (the website has no Linux
+installers).
+
+To publish an update:
+
+1. Raise the version in `CMakeLists.txt`: `project(VOXSHIMMER VERSION 1.1.0 ...)`.
+2. Push. The workflow builds `VOXSHIMMER-1.1.0-Windows.zip` and `VOXSHIMMER-1.1.0-macOS.zip`
+   and keeps them in the draft release.
+3. Upload both to the `voxshimmer` folder of the website's `plugin-files` bucket (Supabase →
+   Storage), names unchanged.
+
+Within a few minutes the website offers the new version, and every copy of VOXSHIMMER that
+has the update check (1.0.1 and later) shows the notice the next time its window opens.
+1.0.0 has no update check: its owners get 1.0.1 the usual way, from the website.
+
 ## What is in it
 
 | | Engine | What it does |
@@ -107,6 +135,7 @@ on a Mac).
 | `VOX_BUILD_HOST_CHECK` | `OFF` | `VOX_HostCheck`: loads the built VST3 the way a DAW does |
 | `VOX_COPY_PLUGIN` | `OFF` | copy the plug-ins into the system plug-in folders after building |
 | `VOX_ENABLE_LTO` | `OFF` | link-time optimisation |
+| `VOX_SITE_URL` | `https://beat-website-q7eq.vercel.app` | the VBEATS website, asked for updates |
 
 `.github/workflows/build.yml` builds and tests Windows, macOS (universal, with the Audio
 Unit) and Linux on every push, makes the installers (Inno Setup, a macOS package) and keeps
@@ -125,8 +154,13 @@ far end of its range and back while a chord sounds), and processor load.
 version, `--only <group>` one group, `--jump <text> --trace` and `--change <from> <to>` look
 at one leap or one preset change millisecond by millisecond.
 
+The `updates` group checks the update notice against a small web server of its own: what is
+asked and sent, what is remembered, LATER and UPDATE, answers that are not answers, and that
+closing the last window calls a question off at once. With `VOX_LIVE_UPDATE_CHECK=1` in the
+environment it also asks the real website (Windows and macOS; the workflow does).
+
 `VOX_UiSnapshot <folder> [scale]` draws every page of the editor into PNG files without
-opening a window.
+opening a window (the update notice too).
 
 ## The interface art
 
@@ -149,7 +183,8 @@ picture and the controls line up again. `--draft` renders at half size for a qui
 Source/Params      every parameter in one table: host layout, engine, presets and editor are built from it
 Source/DSP         the engines (header-only building blocks) and VoxEngine, which routes them
 Source/Presets     the factory library and the preset manager (user presets are files)
-Source/UI          theme, controls, the display, the ten pages, preset browser, MORPH pad
+Source/UI          theme, controls, the display, the ten pages, preset browser, MORPH pad, update notice
+Source/Update      asks the VBEATS website for the newest version and remembers the answer
 Tests              VOX_Tests, VOX_UiSnapshot, VOX_HostCheck
 Assets             fonts (Geist, SIL OFL 1.1), rendered art, the Blender scene and scripts
 Installer          Inno Setup script (Windows) and package script (macOS)

@@ -3,7 +3,9 @@
 #include "UI/Display.h"
 #include "UI/Extras.h"
 #include "UI/Panels.h"
+#include "UI/UpdateNotice.h"
 #include "UI/Widgets.h"
+#include "Update/UpdateCheck.h"
 
 using namespace vox::ui;
 namespace lay = vox::ui::layout;
@@ -96,7 +98,8 @@ namespace
 //  the faceplate and everything on it
 // =======================================================================================
 class VoxShimmerEditor::Canvas : public juce::Component,
-                                 public juce::DragAndDropContainer
+                                 public juce::DragAndDropContainer,
+                                 private juce::ChangeListener
 {
 public:
     Canvas (VoxShimmerProcessor& p, VoxLookAndFeel& l)
@@ -252,12 +255,29 @@ public:
             updateTopBar();
         };
 
+        // ---- a newer version on the website: a notice comes down over the top of the display
+        addChildComponent (notice);
+        notice.setTopLeftPosition (lay::screen.getCentreX() - UpdateNotice::kWidth / 2, lay::screen.getY() - 2);
+        notice.onLater = [this] { updates->later(); };
+        notice.onUpdate = [this]
+        {
+            if (vox::update::isVersion (notice.version()))
+                vox::update::updatePage (notice.version()).launchInDefaultBrowser();
+
+            updates->updateChosen();
+        };
+
+        updates->addChangeListener (this);
+        updates->windowOpened();
+
         showPanel (juce::jlimit (0, Panel::kNumPanels - 1, proc.getUiTab()));
         updateTopBar();
+        refreshNotice();
     }
 
     ~Canvas() override
     {
+        updates->removeChangeListener (this);
         proc.presets->onChange = nullptr;
     }
 
@@ -317,6 +337,7 @@ public:
                 c->tick();
 
         display.tick();
+        notice.tick();
         inMeter.tick();
         outMeter.tick();
         morphPad.tick();
@@ -371,11 +392,32 @@ public:
             browser.toFront (true);
             browser.opened();
         }
+
+        refreshNotice();        // (out of the way of the library while it is open)
     }
 
     bool presetsShowing() const     { return browser.isVisible(); }
 
+    /** For the snapshot tool: the notice, as if the website had this version. */
+    void forceNotice (const juce::String& version)
+    {
+        forcedNotice = version;
+        refreshNotice();
+    }
+
 private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override     { refreshNotice(); }
+
+    void refreshNotice()
+    {
+        const auto version = forcedNotice.isNotEmpty() ? forcedNotice : updates->announce();
+
+        if (version.isEmpty() || browser.isVisible())
+            notice.hide();
+        else
+            notice.show (version, vox::update::Checker::running());
+    }
+
     void updateTopBar()
     {
         undo.setEnabled (proc.undoManager.canUndo());
@@ -508,6 +550,10 @@ private:
     juce::TextButton save { "SAVE" }, slotA { "A" }, slotB { "B" }, quality { "OS 2x" }, menu { "MENU" };
     PresetWindow presetWindow;
     PresetBrowser browser;
+
+    juce::SharedResourcePointer<vox::update::Checker> updates;      // one for every open window
+    UpdateNotice notice;
+    juce::String forcedNotice;
 
     juce::uint32 lastBeat = 0;
     int quietTicks = 100, slowTicks = 0;
@@ -642,3 +688,4 @@ void VoxShimmerEditor::refreshNow()             { timerCallback(); }
 void VoxShimmerEditor::showPanel (int index)    { if (canvas != nullptr) canvas->showPanel (index); }
 void VoxShimmerEditor::showView (int index)     { if (canvas != nullptr) canvas->showView (index); }
 void VoxShimmerEditor::showPresets (bool b)     { if (canvas != nullptr) canvas->showPresets (b); }
+void VoxShimmerEditor::showUpdateNotice (const juce::String& version)  { if (canvas != nullptr) canvas->forceNotice (version); }

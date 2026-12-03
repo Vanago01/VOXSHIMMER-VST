@@ -107,7 +107,11 @@ jobs:
             cmake --build build --config Release --parallel "$jobs" -- -k
           fi
 
+      # (the update check also asks the real website here, as it does on a producer's computer:
+      #  reported in the log, not required to pass - an outage of the website fails no build)
       - name: Test
+        env:
+          VOX_LIVE_UPDATE_CHECK: "1"
         run: ctest --test-dir build -C Release --output-on-failure -R VOX_Tests
 
       # ------------------------------------------------------------------ packages

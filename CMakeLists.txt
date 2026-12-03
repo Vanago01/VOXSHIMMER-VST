@@ -11,7 +11,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Universal binary")
 endif()
 
-project(VOXSHIMMER VERSION 1.0.0 LANGUAGES C CXX)
+project(VOXSHIMMER VERSION 1.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,10 @@ option(VOX_BUILD_TESTS      "Build the headless DSP/preset test runner and the U
 option(VOX_ENABLE_LTO       "Link-time optimisation for release builds"                          OFF)
 option(VOX_COPY_PLUGIN      "Copy built plug-ins into the user's plug-in folders after building" OFF)
 option(VOX_BUILD_HOST_CHECK "Build the host-side validator that loads the built VST3 like a DAW would" OFF)
+
+# The VBEATS website. When a window of the plug-in opens, it asks <site>/api/plugins/voxshimmer/latest
+# which version is the newest (Source/Update), and its Update button opens <site>/plugins/voxshimmer.
+set(VOX_SITE_URL "https://beat-website-q7eq.vercel.app" CACHE STRING "The VBEATS website, asked for updates")
 
 set(VOX_JUCE_TAG  "9.0.5" CACHE STRING "JUCE git tag to fetch")
 set(VOX_JUCE_PATH ""      CACHE PATH   "Use a local JUCE checkout instead of fetching one")
@@ -123,7 +127,8 @@ target_compile_definitions(VOXSHIMMER PUBLIC
     # In VST3 this would cost two thousand extra host parameters, and every VST3 host links
     # its own controllers to plug-in parameters anyway.
     JUCE_VST3_EMULATE_MIDI_CC_WITH_PARAMETERS=0
-    VOX_VERSION_STRING="${PROJECT_VERSION}")
+    VOX_VERSION_STRING="${PROJECT_VERSION}"
+    VOX_SITE_URL="${VOX_SITE_URL}")
 
 target_link_libraries(VOXSHIMMER
     PRIVATE

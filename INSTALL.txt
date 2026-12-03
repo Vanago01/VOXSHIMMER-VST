@@ -1,5 +1,5 @@
-VOXSHIMMER 1.0.0 - installing
-=============================
+VOXSHIMMER - installing
+=======================
 
 VOXSHIMMER is an effect plug-in (VST3 on every system, Audio Unit on the Mac) and a
 standalone app. This archive holds the installer for one system; use the section for yours.
@@ -46,6 +46,8 @@ The standalone is   Standalone/VOXSHIMMER
 
 UPDATING FROM AN EARLIER VERSION
 --------------------------------
+When a newer version is out, VOXSHIMMER tells you as you open it: LATER reminds you the
+next day, UPDATE opens the download on the VBEATS website.
 Close your DAW and run the installer of the new version. It replaces the old one, also a
 copy that was put in place by hand. Projects and presets made with the earlier version
 open as before. The version number is shown in MENU.

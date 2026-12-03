@@ -9,11 +9,13 @@
 
 #include "TestSupport.h"
 #include "PluginEditor.h"
+#include "Update/UpdateCheck.h"
 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
     vox::PresetManager::factoryOnly = true;     // the pictures show the plug-in as it comes, not this computer's presets
+    vox::update::Checker::offline = true;       // and do not ask the website about updates
 
     const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (argc > 1 ? argv[1] : "snapshots");
     const double scale = argc > 2 ? juce::jlimit (0.5, 3.0, juce::String (argv[2]).getDoubleValue()) : 1.0;
@@ -122,6 +124,11 @@ int main (int argc, char** argv)
     editor->showPresets (true);
     shoot ("presets");
     editor->showPresets (false);
+
+    // ---- the notice of a newer version on the website
+    editor->showUpdateNotice ("1.1.0");
+    shoot ("update-notice");
+    editor->showUpdateNotice ({});
 
     delete editor;
     std::printf ("%d pictures\n", written);

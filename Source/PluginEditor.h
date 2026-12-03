@@ -29,6 +29,8 @@ public:
     /** The view of the large display, 0 .. 3. */
     void showView (int index);
     void showPresets (bool shouldShow);
+    /** The notice of a newer version, as if the website had this one (empty: as it really is). */
+    void showUpdateNotice (const juce::String& version);
 
 private:
     void timerCallback() override;
